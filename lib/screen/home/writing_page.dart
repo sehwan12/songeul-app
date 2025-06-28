@@ -1,21 +1,26 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
+import 'package:aiwriting_collection/model/evaluation_result.dart';
+import 'package:aiwriting_collection/model/steps.dart';
+import 'package:aiwriting_collection/model/typeEnum.dart';
 import 'package:aiwriting_collection/widget/mini_dialog.dart';
-import 'package:path_provider/path_provider.dart';
-import 'package:aiwriting_collection/model/practice.dart';
-import 'package:aiwriting_collection/model/result.dart';
 import 'package:aiwriting_collection/widget/back_button.dart';
 import 'package:aiwriting_collection/widget/speech_bubble.dart';
 import 'package:aiwriting_collection/widget/writing/grid_handwriting_canvas.dart';
 import 'package:flutter/material.dart';
+import 'package:aiwriting_collection/api.dart';
+import 'package:provider/provider.dart';
+import '../../../model/login_status.dart';
+import 'package:path_provider/path_provider.dart';
 
 class WritingPage extends StatefulWidget {
-  final Practice practice;
+  final Steps nowStep;
   final bool showGuides;
   const WritingPage({
     super.key,
-    required this.practice,
+    required this.nowStep,
     this.showGuides = false,
   });
 
@@ -24,6 +29,15 @@ class WritingPage extends StatefulWidget {
 }
 
 class _WritingPageState extends State<WritingPage> {
+  Map<String, List<int>> _stringKeyMap(Map<int, List<int>> src) {
+    return src.map((key, value) => MapEntry(key.toString(), value));
+  }
+
+  Map<String, List<String>> _stringKeyMap3(Map<int, List<String>> src) {
+    return src.map((key, value) => MapEntry(key.toString(), value));
+  }
+
+  final api = Api();
   //GlobalKey를 이용해 GridHandwritingCanvas의 내부 상태에 직접 접근할 수 있도록
   final GlobalKey<GridHandwritingCanvasState> _canvasKey =
       GlobalKey<GridHandwritingCanvasState>();
@@ -34,7 +48,7 @@ class _WritingPageState extends State<WritingPage> {
   @override
   void initState() {
     super.initState();
-    _remainingTime = widget.practice.time; // use practice.time
+    _remainingTime = widget.nowStep.stepTime; // use practice.time
     _startTimer();
   }
 
@@ -99,13 +113,20 @@ class _WritingPageState extends State<WritingPage> {
   //제출 버튼 클릭 시 호출되는 메서드
   Future<void> _handleSubmit() async {
     // 1.셀 단위 획 이미지 맵 추출
-    final Map<int, List<Uint8List>> cellImages =
+    final Map<int, List<Uint8List>> images =
         await _canvasKey.currentState?.exportCellStrokeImages() ?? {};
 
-    // 2. 마지막 셀의 획수를 확인하여, 정해진 획수와 맞는지 확인하고, 부족하거나 많으면 모달창을 띄우고 화면으로 돌아감
-    final int lastIndex = widget.practice.practiceText.length - 1;
+    // 2. Base64 인코딩: Map<int, List<String>> 형태로 변환
+    final Map<int, List<String>> cellImages = {};
+    images.forEach((cellIndex, byteList) {
+      cellImages[cellIndex] =
+          byteList.map((bytes) => base64Encode(bytes)).toList();
+    });
+
+    // 3. 마지막 셀의 획수를 확인하여, 정해진 획수와 맞는지 확인하고, 부족하거나 많으면 모달창을 띄우고 화면으로 돌아감
+    final int lastIndex = widget.nowStep.stepText.length - 1;
     final requiredStrokes =
-        widget.practice.essentialStrokeCounts?[lastIndex] ?? 0;
+        widget.nowStep.essentialStrokeCounts?[lastIndex] ?? 0;
     final actualStrokes = cellImages[lastIndex]?.length ?? 0;
     if (actualStrokes > requiredStrokes) {
       _timer?.cancel();
@@ -148,24 +169,30 @@ class _WritingPageState extends State<WritingPage> {
       _startTimer();
       return;
     }
-    //3.각 획의 첫번째 점과 마지막 점을 저장
+    //4.각 획의 첫번째 점과 마지막 점을 저장
     Map<int, List<Offset>>? firstAndLastStroke =
         _canvasKey.currentState
             ?.getFirstAndLastStrokes(); // 각 셀의 첫번째 점과 마지막 점을 저장
 
-    // 4.Result 모델 생성
-    final result = Result(
-      userId: 'user123',
-      practiceText: widget.practice.practiceText,
-      cellImages: cellImages,
-      firstAndLastStroke: firstAndLastStroke ?? {},
-      detailedStrokeCounts: widget.practice.detailedStrokeCounts,
-      score: 0.0, // 서버 응답 후 업데이트
-    );
-
-    // 5-1.로컬 저장용(test): 각 셀별 획 이미지 저장
+    // 5.Result 모델 생성
+    final resultCreate = {
+      'user_id': context.read<LoginStatus>().userId,
+      'step_id': widget.nowStep.stepId,
+      'practice_text': widget.nowStep.stepText,
+      'cell_images': _stringKeyMap3(cellImages),
+      'firstandlast_stroke': (firstAndLastStroke ?? {}).map(
+        (key, list) => MapEntry(
+          key.toString(),
+          list.map((off) => {'x': off.dx, 'y': off.dy}).toList(),
+        ),
+      ),
+      'detailed_strokecounts': _stringKeyMap(
+        widget.nowStep.detailedStrokeCounts ?? {},
+      ),
+    };
+    print(resultCreate);
+    // 6-1.로컬 저장용(test): 각 셀별 획 이미지 저장
     final dir = await getApplicationDocumentsDirectory();
-    // 타임스태프로 네이밍된 폴더 안에 이미지들 있음.
     final now = DateTime.now();
     final timestamp =
         '${now.month.toString().padLeft(2, '0')}'
@@ -177,7 +204,7 @@ class _WritingPageState extends State<WritingPage> {
     if (!await saveDir.exists()) {
       await saveDir.create(recursive: true);
     }
-    for (var entry in cellImages.entries) {
+    for (var entry in images.entries) {
       final cellIndex = entry.key;
       for (int i = 0; i < entry.value.length; i++) {
         final bytes = entry.value[i];
@@ -186,35 +213,42 @@ class _WritingPageState extends State<WritingPage> {
       }
     }
 
-    // 로그 출력
-    print(
-      'Result submitted: userId=${result.userId}, practiceText="${result.practiceText}", firstAndLastStrokes=${result.firstAndLastStroke}, detailedStrokeCounts=${result.detailedStrokeCounts}',
-    );
-    //이미지 저장되는 위치 확인용
-    print('saved to: ${dir.path}');
+    print('Saved raw stroke images to: ${saveDir.path}');
 
-    //TODO 5.2 서버에 result 전송
-    //TODO 6. 결과 페이지로 이동
+    //6.2 서버에 result 전송
+    final res = await api.submitResult(resultCreate);
+
+    if (res.statusCode == 200) {
+      // JSON 문자열 → Map
+      final Map<String, dynamic> data = jsonDecode(res.body);
+      final decoded = utf8.decode(res.bodyBytes);
+      print('평가결과 :$decoded');
+      // DTO로 변환
+      EvaluationResult.fromJson(data);
+    } else {
+      throw Exception('평가 전송 실패: ${res.statusCode}');
+    }
   }
 
   @override
   Widget build(BuildContext context) {
-    final double cellSize = switch (widget.practice.missionType) {
-      'sentence' => 103.5,
-      'word' => 200,
-      'phoneme' => 200,
+    final double cellSize = switch (widget.nowStep.stepType) {
+      WritingType.SENTENCE => 103.5,
+      WritingType.WORD => 200,
+      WritingType.PHONEME => 200,
+      WritingType.FREE => 200,
       // TODO: Handle this case.
       String() => throw UnimplementedError(),
     };
     //10자 이하 문장에서 중앙에 위치하기 위한 boolean 변수
     bool isBelow10Sentence =
-        (widget.practice.practiceText.length <= 10 &&
-            widget.practice.missionType == 'sentence');
+        (widget.nowStep.stepText.length <= 10 &&
+            widget.nowStep.stepType == WritingType.SENTENCE);
 
     // Calculate grid width to match practice box
     final int colCount =
-        widget.practice.practiceText.length < 10
-            ? widget.practice.practiceText.length
+        widget.nowStep.stepText.length < 10
+            ? widget.nowStep.stepText.length
             : 10;
     final double gridWidth = scaled(context, cellSize) * colCount;
 
@@ -278,8 +312,8 @@ class _WritingPageState extends State<WritingPage> {
                   SizedBox(height: scaled(context, 20)),
 
                   SpeechBubble(
-                    text: widget.practice.missionText,
-                    imageAsset: widget.practice.imageAddress,
+                    text: widget.nowStep.stepMission,
+                    imageAsset: widget.nowStep.stepCharacter,
                     scale: scaled(context, 0.65),
                     horizontalInset: scaled(context, 80),
                     imageRight: -30,
@@ -311,7 +345,7 @@ class _WritingPageState extends State<WritingPage> {
                       ),
                       alignment: Alignment.center,
                       child: Text(
-                        widget.practice.practiceText,
+                        widget.nowStep.stepText,
                         style: TextStyle(
                           fontSize: scaled(context, 45),
                           fontFamily: "MaruBuri",
@@ -339,14 +373,14 @@ class _WritingPageState extends State<WritingPage> {
                       child: GridHandwritingCanvas(
                         key: _canvasKey,
                         essentialStrokeCounts:
-                            widget.practice.essentialStrokeCounts,
-                        charCount: widget.practice.practiceText.length,
+                            widget.nowStep.essentialStrokeCounts,
+                        charCount: widget.nowStep.stepText.length,
                         gridColor: Color(0xFFFFCEEF),
                         gridWidth: scaled(context, 3),
                         cellSize: scaled(context, cellSize),
                         // 가이드라인 표시 여부와 문자 전달
                         showGuides: widget.showGuides,
-                        guideChar: widget.practice.practiceText,
+                        guideChar: widget.nowStep.stepText,
                       ),
                     ),
                   ),
