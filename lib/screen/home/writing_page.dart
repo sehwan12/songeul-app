@@ -21,10 +21,12 @@ import 'package:aiwriting_collection/widget/dialog/letter_feedback.dart';
 class WritingPage extends StatefulWidget {
   final Steps nowStep;
   final bool showGuides;
+  final bool isAiPractice;
   const WritingPage({
     super.key,
     required this.nowStep,
     this.showGuides = false,
+    this.isAiPractice = false,
   });
 
   @override
@@ -234,9 +236,14 @@ class _WritingPageState extends State<WritingPage> {
     Map<int, List<String>> encodedImages,
     Map<int, List<Offset>> endpoints,
   ) async {
+    final loginStatus = context.read<LoginStatus>();
+    if (loginStatus.isGuest || loginStatus.userId == null) {
+      throw Exception('손글씨 평가는 로그인 후 이용할 수 있습니다.');
+    }
+
     // Create result model
     final resultCreate = {
-      'user_id': context.read<LoginStatus>().userId,
+      'user_id': loginStatus.userId,
       'step_id': widget.nowStep.stepId,
       'practice_text': widget.nowStep.stepText,
       'cell_images': _stringKeyMap3(encodedImages),
@@ -249,9 +256,12 @@ class _WritingPageState extends State<WritingPage> {
       'detailed_strokecounts': _stringKeyMap(
         widget.nowStep.detailedStrokeCounts ?? {},
       ),
-      'user_type': context.read<LoginStatus>().userType?.name,
+      'user_type': (loginStatus.userType ?? UserType.ADULT).name,
     };
-    final res = await api.submitResult(resultCreate);
+    final res = await api.submitResult(
+      resultCreate,
+      isFree: widget.isAiPractice,
+    );
     if (!mounted) return;
 
     if (res.statusCode == 200) {
@@ -274,13 +284,13 @@ class _WritingPageState extends State<WritingPage> {
       // 1) 평균 점수(실수 그대로)
       final double? avgScore = (data['avg_score'] as num?)?.toDouble();
 
-      // If avgScore is over 60, refresh mission records
-      if (avgScore != null && avgScore >= 60) {
+      // 정규 미션에서 60점 이상일 때만 미션 기록을 새로고침합니다.
+      if (!widget.isAiPractice && avgScore != null && avgScore >= 60) {
         if (mounted) {
           Provider.of<DataProvider>(
             context,
             listen: false,
-          ).refreshMissionRecords(context.read<LoginStatus>().userId!);
+          ).refreshMissionRecords(loginStatus.userId!);
         }
       }
 

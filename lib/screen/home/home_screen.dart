@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'package:aiwriting_collection/design_system/app_layout.dart';
 import 'package:aiwriting_collection/api.dart';
 import 'package:aiwriting_collection/model/provider/data_provider.dart';
+import 'package:aiwriting_collection/model/provider/login_status.dart';
 import 'package:aiwriting_collection/model/content/generated_request_list.dart';
 import 'package:aiwriting_collection/model/content/steps.dart';
 import 'package:aiwriting_collection/model/common/type_enum.dart';
@@ -772,6 +773,35 @@ class _HomeScreenState extends State<HomeScreen> {
                             onTap:
                                 imageActive
                                     ? () async {
+                                      if (context
+                                          .read<LoginStatus>()
+                                          .isGuest) {
+                                        showDialog(
+                                          context: context,
+                                          builder:
+                                              (context) => AlertDialog(
+                                                title: Text(
+                                                  appLocalizations.error,
+                                                ),
+                                                content: const Text(
+                                                  'AI 글쓰기 연습은 로그인 후 이용할 수 있습니다.',
+                                                ),
+                                                actions: [
+                                                  TextButton(
+                                                    onPressed:
+                                                        () =>
+                                                            Navigator.of(
+                                                              context,
+                                                            ).pop(),
+                                                    child: Text(
+                                                      appLocalizations.ok,
+                                                    ),
+                                                  ),
+                                                ],
+                                              ),
+                                        );
+                                        return;
+                                      }
                                       final nowRequest =
                                           generatedRequestList[buttonIndex];
                                       final form = nowRequest['form'];
@@ -792,6 +822,21 @@ class _HomeScreenState extends State<HomeScreen> {
                                         if (!mounted) return;
                                         if (navigator.canPop()) {
                                           navigator.pop();
+                                        }
+                                        if (res.statusCode != 200) {
+                                          if (res.statusCode == 401) {
+                                            throw Exception(
+                                              '로그인이 만료되었습니다. 다시 로그인해주세요.',
+                                            );
+                                          }
+                                          if (res.statusCode == 429) {
+                                            throw Exception(
+                                              '요청이 너무 많습니다. 잠시 후 다시 시도해주세요.',
+                                            );
+                                          }
+                                          throw Exception(
+                                            'AI 텍스트 생성 실패 (${res.statusCode})',
+                                          );
                                         }
                                         final decoded = utf8.decode(
                                           res.bodyBytes,
@@ -817,6 +862,7 @@ class _HomeScreenState extends State<HomeScreen> {
                                             builder:
                                                 (context) => WritingPage(
                                                   nowStep: aiStep,
+                                                  isAiPractice: true,
                                                 ),
                                           ),
                                         );
