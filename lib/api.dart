@@ -11,8 +11,8 @@ import 'package:http/http.dart' as http;
 import 'package:http_parser/http_parser.dart';
 import 'package:image_picker/image_picker.dart';
 
-/// 프로필 이미지 최대 허용 크기(10MB)
-const int maxProfileImageSize = 10 * 1024 * 1024;
+/// 프로필 이미지 최대 허용 크기(5MB, 서버 MAX_PROFILE_IMAGE_BYTES와 일치)
+const int maxProfileImageSize = 5 * 1024 * 1024;
 
 /// 백엔드 REST API 통신을 담당하는 싱글톤 클라이언트입니다.
 ///
@@ -29,6 +29,20 @@ class Api {
 
   /// 현재 사용 중인 정규화된 API 기본 URL을 반환합니다.
   String get baseUrl => _baseUrl;
+
+  /// 서버가 반환한 상대경로(`/static/...`)를 현재 API 호스트 기준의 절대 URL로 변환합니다.
+  /// 이미 `http://` 또는 `https://`로 시작하는 경우 그대로 반환합니다.
+  String? resolveImageUrl(String? rawUrl) {
+    final trimmed = rawUrl?.trim();
+    if (trimmed == null || trimmed.isEmpty) return null;
+    if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
+      return trimmed;
+    }
+    // _baseUrl이 '.../api'로 끝나는 경우 정적 파일 루트 호스트 기준으로 결합합니다.
+    final rootBase = _baseUrl.replaceFirst(RegExp(r'/api/?$'), '');
+    final normalizedPath = trimmed.startsWith('/') ? trimmed : '/$trimmed';
+    return '$rootBase$normalizedPath';
+  }
 
   /// 인증이 필요한 요청에 사용할 공통 JSON 헤더를 생성합니다.
   /// JWT가 비어 있거나 공백뿐인 경우 `Authorization` 헤더를 생략합니다.
@@ -183,34 +197,55 @@ class Api {
       }
     }
 
-    // 선택적 파일 업로드 (문자열/파일/XFile 모두 수용)
-    final fileRef =
-        payload['filePath'] ??
-        payload['profile_pic_path'] ??
-        payload['profile_pic'];
-    final path = _extractFilePath(fileRef);
-    if (path != null && path.trim().isNotEmpty) {
-      // 존재 확인 (fromPath 에서 던지기 전에 미리 명확한 에러를 주자)
-      if (!File(path).existsSync()) {
-        throw Exception('프로필 이미지 파일을 찾을 수 없습니다: $path');
+    // 선택적 파일 업로드: 사전 변환된 바이트(fileBytes) 우선 사용, 없으면 경로(filePath) 사용
+    final dynamic rawBytes = payload['fileBytes'];
+    if (rawBytes is Uint8List && rawBytes.isNotEmpty) {
+      if (rawBytes.lengthInBytes > maxProfileImageSize) {
+        final sizeInMb = (maxProfileImageSize / (1024 * 1024)).toStringAsFixed(0);
+        throw Exception('이미지 파일이 너무 큽니다. ${sizeInMb}MB 이하의 파일을 선택해주세요.');
       }
       req.files.add(
-        await http.MultipartFile.fromPath(
+        http.MultipartFile.fromBytes(
           'file',
-          path,
-          contentType: _inferContentType(path),
+          rawBytes,
+          filename: 'profile.jpg',
+          contentType: MediaType('image', 'jpeg'),
         ),
       );
+    } else {
+      final fileRef =
+          payload['filePath'] ??
+          payload['profile_pic_path'] ??
+          payload['profile_pic'];
+      final path = _extractFilePath(fileRef);
+      if (path != null && path.trim().isNotEmpty) {
+        // 존재 확인 (fromPath 에서 던지기 전에 미리 명확한 에러를 주자)
+        if (!File(path).existsSync()) {
+          throw Exception('프로필 이미지 파일을 찾을 수 없습니다: $path');
+        }
+        req.files.add(
+          await http.MultipartFile.fromPath(
+            'file',
+            path,
+            contentType: _inferContentType(path),
+          ),
+        );
+      }
     }
 
     final streamed = await _client.send(req);
     return await http.Response.fromStream(streamed);
   }
 
-  /// 글씨데이터를 서버에 전송하여 평가 결과를 받음
-  Future<http.Response> submitResult(Map<String, dynamic> payload) {
+  /// 글씨데이터를 서버에 전송하여 평가 결과를 받습니다.
+  /// [isFree]가 true이면 AI 생성 텍스트 등 자유 연습 전용 엔드포인트(`/step/evaluate/free`)를 호출합니다.
+  Future<http.Response> submitResult(
+    Map<String, dynamic> payload, {
+    bool isFree = false,
+  }) {
+    final endpoint = isFree ? '/step/evaluate/free' : '/step/evaluate';
     return _client.post(
-      Uri.parse('$_baseUrl/step/evaluate'),
+      Uri.parse('$_baseUrl$endpoint'),
       headers: _headers,
       body: jsonEncode(payload),
     );

@@ -1,13 +1,12 @@
 import 'package:aiwriting_collection/design_system/app_layout.dart';
 import 'package:aiwriting_collection/api.dart';
+import 'package:aiwriting_collection/model/common/image_utils.dart';
 import 'package:aiwriting_collection/model/common/type_enum.dart';
 import 'package:aiwriting_collection/model/content/user_profile.dart';
 import 'package:aiwriting_collection/model/provider/login_status.dart';
 import 'package:aiwriting_collection/widget/dialog/edit_profile_dialog.dart';
 import 'package:aiwriting_collection/widget/practice/practice_card.dart';
 import 'package:cached_network_image/cached_network_image.dart';
-import 'package:flutter/foundation.dart';
-import 'package:image/image.dart' as img;
 import 'package:image_picker/image_picker.dart';
 import 'package:provider/provider.dart';
 import 'package:aiwriting_collection/utils/app_logger.dart';
@@ -19,16 +18,6 @@ class MypageScreen extends StatefulWidget {
 
   @override
   State<MypageScreen> createState() => _MypageScreenState();
-}
-
-// Helper function to run in a separate isolate
-Uint8List _decodeResizeEncode(Uint8List data) {
-  final image = img.decodeImage(data);
-  if (image == null) {
-    throw Exception("Failed to decode image");
-  }
-  final resized = img.copyResize(image, width: 512);
-  return Uint8List.fromList(img.encodeJpg(resized, quality: 85));
 }
 
 class _MypageScreenState extends State<MypageScreen> {
@@ -52,10 +41,6 @@ class _MypageScreenState extends State<MypageScreen> {
       case UserType.FOREIGN:
         return appLocalizations.userTypeForeign;
     }
-  }
-
-  Future<Uint8List> _resizeImage(Uint8List data) async {
-    return await compute(_decodeResizeEncode, data);
   }
 
   Future<void> _pickProfileImage() async {
@@ -82,7 +67,7 @@ class _MypageScreenState extends State<MypageScreen> {
       final uid = _lastLoadedUserId;
 
       final bytes = await picked.readAsBytes();
-      final resizedBytes = await _resizeImage(bytes);
+      final resizedBytes = await resizeProfileImageBytes(bytes);
 
       await api.uploadProfileImage(resizedBytes, uid);
 
@@ -292,13 +277,21 @@ class _MypageScreenState extends State<MypageScreen> {
                                   backgroundColor: Colors.grey.shade300,
                                   radius: 70 * scale,
                                   backgroundImage:
-                                      _profile?.profilePic != null
+                                      api.resolveImageUrl(
+                                                _profile?.profilePic,
+                                              ) !=
+                                              null
                                           ? CachedNetworkImageProvider(
-                                            _profile!.profilePic!,
+                                            api.resolveImageUrl(
+                                              _profile?.profilePic,
+                                            )!,
                                           )
                                           : null,
                                   child:
-                                      _profile?.profilePic == null
+                                      api.resolveImageUrl(
+                                                _profile?.profilePic,
+                                              ) ==
+                                              null
                                           ? Icon(
                                             Icons.person,
                                             size: 60 * scale,
@@ -642,13 +635,21 @@ class _MypageScreenState extends State<MypageScreen> {
                                   backgroundColor: Colors.grey.shade300,
                                   radius: 70 * scale,
                                   backgroundImage:
-                                      _profile?.profilePic != null
+                                      api.resolveImageUrl(
+                                                _profile?.profilePic,
+                                              ) !=
+                                              null
                                           ? CachedNetworkImageProvider(
-                                            _profile!.profilePic!,
+                                            api.resolveImageUrl(
+                                              _profile?.profilePic,
+                                            )!,
                                           )
                                           : null,
                                   child:
-                                      _profile?.profilePic == null
+                                      api.resolveImageUrl(
+                                                _profile?.profilePic,
+                                              ) ==
+                                              null
                                           ? Icon(
                                             Icons.person,
                                             size: 60 * scale,

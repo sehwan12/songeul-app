@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:aiwriting_collection/config/app_config.dart';
 import 'package:aiwriting_collection/design_system/app_layout.dart';
 import 'package:aiwriting_collection/design_system/app_tokens.dart';
+import 'package:aiwriting_collection/model/common/image_utils.dart';
 import 'package:aiwriting_collection/model/common/type_enum.dart';
 import 'package:aiwriting_collection/model/provider/language_provider.dart';
 import 'package:aiwriting_collection/utils/age_consent_validator.dart';
@@ -366,13 +367,25 @@ class _SignScreenState extends State<SignScreen> {
 
                           _provider = loginStatus.lastProvider ?? _provider;
 
+                          // 서버 정책(최대 5MB, JPEG/PNG/WEBP)에 맞추어 512px JPEG로 사전 변환합니다.
+                          Uint8List? resizedProfileBytes;
+                          if (_profileImage != null) {
+                            final rawImageBytes =
+                                await _profileImage!.readAsBytes();
+                            resizedProfileBytes =
+                                await resizeProfileImageBytes(rawImageBytes);
+                          }
+
                           final payload = <String, dynamic>{
                             'id_token': freshIdToken,
                             'provider': _provider,
                             'email': _emailController.text.trim(),
                             'nickname': _nicknameController.text.trim(),
                             'birthdate': _birthdate!.toIso8601String(),
-                            'filePath': _profileImage?.path,
+                            if (resizedProfileBytes != null)
+                              'fileBytes': resizedProfileBytes
+                            else
+                              'filePath': _profileImage?.path,
                             'terms_agreed': _agreedToTerms,
                             'privacy_agreed': _agreedToPrivacy,
                             'policy_version': AppConfig.policyVersion,
