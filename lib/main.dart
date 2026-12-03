@@ -1,4 +1,4 @@
-import 'dart:io';
+import 'package:aiwriting_collection/config/app_config.dart';
 import 'package:aiwriting_collection/design_system/app_theme.dart';
 import 'package:aiwriting_collection/api.dart';
 import 'package:aiwriting_collection/model/provider/data_provider.dart';
@@ -10,11 +10,11 @@ import 'package:aiwriting_collection/screen/auth/sign_screen.dart';
 import 'package:aiwriting_collection/screen/statistics/record_screen.dart';
 import 'package:aiwriting_collection/screen/free_study/study_screen.dart';
 import 'package:aiwriting_collection/screen/mypage_screen.dart';
+import 'package:aiwriting_collection/utils/app_logger.dart';
 import 'package:aiwriting_collection/widget/common/bottom_bar.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:kakao_flutter_sdk_user/kakao_flutter_sdk_user.dart';
-import 'package:flutter_dotenv/flutter_dotenv.dart';
 import 'package:provider/provider.dart';
 import 'model/provider/login_status.dart';
 import 'package:firebase_core/firebase_core.dart';
@@ -23,26 +23,17 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart'; // kDebugMode
 import 'package:aiwriting_collection/generated/app_localizations.dart';
 
-// 1. 인증서 검사를 무시하는 클래스 정의
-class MyHttpOverrides extends HttpOverrides {
-  @override
-  HttpClient createHttpClient(SecurityContext? context) {
-    return super.createHttpClient(context)
-      ..badCertificateCallback =
-          (X509Certificate cert, String host, int port) => true;
-  }
-}
-
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  // 2. 앱 시작 전에 전역 설정으로 등록
-  HttpOverrides.global = MyHttpOverrides();
 
-  await dotenv.load(fileName: ".env"); // Load environment variables
+  // 릴리스 환경에서 평문 HTTP 통신이 설정되지 않도록 API 주소 정책을 사전 검증합니다.
+  AppConfig.validate();
+
+  // .env 에셋 대신 컴파일 시점 --dart-define으로 주입된 키로 카카오 SDK를 초기화합니다.
   KakaoSdk.init(
-    nativeAppKey: dotenv.env['KAKAO_NATIVE_APP_KEY'] ?? '',
-    javaScriptAppKey: dotenv.env['KAKAO_JAVASCRIPT_APP_KEY'] ?? '',
-  ); // 카카오 SDK 초기화
+    nativeAppKey: AppConfig.kakaoNativeAppKey,
+    javaScriptAppKey: AppConfig.kakaoJavaScriptAppKey,
+  );
   await Firebase.initializeApp();
   final api = Api();
   // Check existing FirebaseAuth session
@@ -56,21 +47,30 @@ Future<void> main() async {
   if (firebaseUser != null) {
     try {
       final idToken = await firebaseUser.getIdToken();
-      final res = await api.login(idToken!);
-      if (res.statusCode == 200) {
-        final body = jsonDecode(res.body);
-        initialLoggedIn = true;
-        initialId = body['user_id'];
-        initialUid = firebaseUser.uid;
-        initialJwt = body['jwt'];
-        if (body.containsKey('user_type')) {
-          initialUserType = UserType.values.byName(body['user_type'] as String);
+      if (idToken != null && idToken.isNotEmpty) {
+        final res = await api.login(idToken);
+        if (res.statusCode == 200) {
+          final decoded = jsonDecode(utf8.decode(res.bodyBytes));
+          if (decoded is Map<String, dynamic> &&
+              decoded['user_id'] is int &&
+              decoded['jwt'] is String &&
+              (decoded['jwt'] as String).trim().isNotEmpty) {
+            initialLoggedIn = true;
+            initialId = decoded['user_id'] as int;
+            initialUid = firebaseUser.uid;
+            initialJwt = (decoded['jwt'] as String).trim();
+            if (decoded['user_type'] is String) {
+              initialUserType = LoginStatus.parseUserType(
+                decoded['user_type'] as String,
+              );
+            }
+          }
         }
       }
-    } catch (e) {
-      // network or parsing error
+    } catch (e, st) {
+      // 네트워크 오류 또는 응답 파싱 오류 시 비로그인 상태로 전환합니다.
       initialLoggedIn = false;
-      debugPrint('Auto-login error: $e');
+      AppLogger.error('자동 로그인 실패', name: 'Main', error: e, stackTrace: st);
     }
   }
 
