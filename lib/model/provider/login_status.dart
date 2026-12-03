@@ -1,12 +1,12 @@
 import 'dart:convert';
-import 'dart:developer' as developer; // 로깅을 위한 developer 패키지 임포트
 import 'package:aiwriting_collection/api.dart';
 import 'package:aiwriting_collection/model/common/type_enum.dart';
-import 'package:flutter/foundation.dart';
+import 'package:aiwriting_collection/utils/app_logger.dart';
 import 'package:firebase_auth/firebase_auth.dart' hide AuthProvider;
+import 'package:flutter/foundation.dart';
 import 'package:google_sign_in/google_sign_in.dart';
-import 'package:sign_in_with_apple/sign_in_with_apple.dart';
 import 'package:kakao_flutter_sdk_user/kakao_flutter_sdk_user.dart';
+import 'package:sign_in_with_apple/sign_in_with_apple.dart';
 
 /// 로그인 상태를 관리하고 UI에 알리는 ChangeNotifier 클래스입니다.
 /// 다양한 소셜 로그인(Google, Apple, Kakao)을 처리하고
@@ -29,6 +29,10 @@ class LoginStatus extends ChangeNotifier {
   bool _isLoggedIn = false;
   bool get isLoggedIn => _isLoggedIn;
 
+  // 게스트 체험 모드 여부
+  bool _isGuest = false;
+  bool get isGuest => _isGuest;
+
   // 로그아웃 진행 중 여부 (중복 호출 방지)
   bool _isLoggingOut = false;
   bool get isLoggingOut => _isLoggingOut;
@@ -48,13 +52,76 @@ class LoginStatus extends ChangeNotifier {
   String? get email => _email;
   UserType? get userType => _userType;
 
-  /// 테스트용 게스트 로그인 기능을 수행합니다.
-  /// [guestUid]: 게스트 사용자의 UID
-  void loginAsGuest(String guestUid) {
-    _firebaseUid = guestUid;
+  /// 문자열로 전달된 사용자 유형을 안전하게 [UserType] 열거형으로 변환합니다.
+  /// 값이 없거나 알 수 없는 경우 [fallback](기본값: [UserType.CHILD])을 반환합니다.
+  static UserType parseUserType(
+    String? rawUserType, {
+    UserType fallback = UserType.CHILD,
+  }) {
+    if (rawUserType == null || rawUserType.trim().isEmpty) {
+      return fallback;
+    }
+    return UserType.values.firstWhere(
+      (type) => type.name == rawUserType,
+      orElse: () {
+        AppLogger.debug(
+          '알 수 없는 사용자 유형을 기본값(${fallback.name})으로 대체합니다.',
+          name: 'LoginStatus',
+        );
+        return fallback;
+      },
+    );
+  }
+
+  /// 익명 게스트 모드로 진입합니다.
+  /// 실제 계정의 UID·토큰·userId를 사용하지 않으며, 기존 인증 토큰은 즉시 제거합니다.
+  void loginAsGuest([String? guestId]) {
+    _userId = null;
+    _firebaseIdToken = null;
+    _jwt = null;
+    _email = null;
+    _provider = null;
+    _userType = null;
+    _firebaseUid = (guestId != null && guestId.trim().isNotEmpty)
+        ? guestId.trim()
+        : 'guest';
+    _isGuest = true;
     _isLoggedIn = true;
-    developer.log('게스트 로그인 수행: $guestUid', name: 'LoginStatus');
+    _api.clearJwt();
+
+    AppLogger.debug('게스트 모드 진입 완료', name: 'LoginStatus');
     notifyListeners();
+  }
+
+  /// 백엔드 로그인/회원가입 응답 본문에서 인증 정보를 검증·추출하여 세션에 반영합니다.
+  /// 필수 필드(`user_id`, 비어 있지 않은 `jwt`)가 모두 유효하면 `true`를 반환합니다.
+  bool applyAuthResponse({
+    required Map<String, dynamic> body,
+    required String uid,
+    String? email,
+  }) {
+    final dynamic rawUserId = body['user_id'];
+    final dynamic rawJwt = body['jwt'];
+    final String? normalizedJwt =
+        rawJwt is String && rawJwt.trim().isNotEmpty ? rawJwt.trim() : null;
+
+    if (rawUserId is! int || normalizedJwt == null) {
+      return false;
+    }
+
+    final rawUserType = body['user_type'];
+    final parsedType = parseUserType(
+      rawUserType is String ? rawUserType : null,
+    );
+
+    setUser(
+      userId: rawUserId,
+      uid: uid,
+      jwt: normalizedJwt,
+      email: email ?? _email,
+      userType: parsedType,
+    );
+    return true;
   }
 
   /// 서버에서 받은 사용자 정보로 로그인 상태를 설정합니다.
@@ -62,7 +129,7 @@ class LoginStatus extends ChangeNotifier {
   /// [uid]: Firebase UID
   /// [jwt]: 백엔드 인증 토큰
   /// [email]: 사용자 이메일
-  /// [userType]: 사용자 유형 
+  /// [userType]: 사용자 유형
   void setUser({
     required int userId,
     required String uid,
@@ -75,15 +142,13 @@ class LoginStatus extends ChangeNotifier {
     _jwt = jwt;
     _email = email;
     _userType = userType;
+    _isGuest = false;
     _isLoggedIn = true;
-    
+
     // API 인스턴스에 JWT 설정
     _api.setJwt(jwt);
-    
-    developer.log(
-      '사용자 정보 설정 완료: userId=$userId, uid=$uid, type=$userType', 
-      name: 'LoginStatus'
-    );
+
+    AppLogger.debug('사용자 세션 설정 완료', name: 'LoginStatus');
     notifyListeners();
   }
 
@@ -91,7 +156,7 @@ class LoginStatus extends ChangeNotifier {
   /// [newUserType]: 변경할 사용자 유형
   void updateUserType(UserType newUserType) {
     _userType = newUserType;
-    developer.log('사용자 유형 업데이트: $newUserType', name: 'LoginStatus');
+    AppLogger.debug('사용자 유형 업데이트 완료', name: 'LoginStatus');
     notifyListeners();
   }
 
@@ -104,14 +169,14 @@ class LoginStatus extends ChangeNotifier {
       if (forceAccountPicker) {
         // 기존 기본 계정 연결을 끊어 계정 선택 창을 강제로 띄움
         await g.disconnect().catchError((e) {
-          developer.log('Google disconnect 실패 (무시됨): $e', name: 'LoginStatus');
+          AppLogger.debug('Google disconnect 실패 (무시됨)', name: 'LoginStatus');
           return null;
         });
       }
       final GoogleSignInAccount? googleUser = await g.signIn();
 
       if (googleUser == null) {
-        developer.log('사용자가 구글 로그인을 취소했습니다.', name: 'LoginStatus');
+        AppLogger.debug('사용자가 구글 로그인을 취소했습니다.', name: 'LoginStatus');
         return null;
       }
 
@@ -137,11 +202,11 @@ class LoginStatus extends ChangeNotifier {
       _email =
           userCredential.user?.email ??
           FirebaseAuth.instance.currentUser?.email;
-      
-      developer.log('구글 로그인 성공: uid=$_firebaseUid', name: 'LoginStatus');
+
+      AppLogger.debug('구글 로그인 성공', name: 'LoginStatus');
       return _firebaseUid;
     } catch (e, st) {
-      developer.log('구글 로그인 오류', name: 'LoginStatus', error: e, stackTrace: st);
+      AppLogger.error('구글 로그인 오류', name: 'LoginStatus', error: e, stackTrace: st);
       return null;
     }
   }
@@ -157,23 +222,24 @@ class LoginStatus extends ChangeNotifier {
           AppleIDAuthorizationScopes.fullName,
         ],
       );
-      
+
       final oauthCredential = OAuthProvider("apple.com").credential(
         idToken: appleCredential.identityToken,
         accessToken: appleCredential.authorizationCode,
       );
-      
+
       final userCredential = await auth.signInWithCredential(oauthCredential);
-      
+
       // Null Safety 적용: currentUser! 대신 userCredential.user 사용
-      String? idToken = await userCredential.user?.getIdToken();
+      final String? idToken = await userCredential.user?.getIdToken();
       _firebaseIdToken = idToken;
+      _firebaseUid = userCredential.user?.uid;
       _email = userCredential.user?.email;
-      
-      developer.log('애플 로그인 성공: uid=${userCredential.user?.uid}', name: 'LoginStatus');
-      return userCredential.user?.uid;
+
+      AppLogger.debug('애플 로그인 성공', name: 'LoginStatus');
+      return _firebaseUid;
     } catch (e, st) {
-      developer.log('애플 로그인 오류', name: 'LoginStatus', error: e, stackTrace: st);
+      AppLogger.error('애플 로그인 오류', name: 'LoginStatus', error: e, stackTrace: st);
       return null;
     }
   }
@@ -181,11 +247,11 @@ class LoginStatus extends ChangeNotifier {
   /// 카카오 로그인을 수행합니다.
   /// 성공 시 Firebase UID를 반환하고, 실패 시 null을 반환합니다.
   Future<String?> _signInWithKakao() async {
-    try {      
+    try {
       // 1) 카카오 로그인 (OIDC 인증)
       // 카카오 개발자 콘솔에서 OpenID Connect가 활성화 되어있어야 합니다.
       OAuthToken token = await UserApi.instance.loginWithKakaoAccount();
-      
+
       // 2) Firebase 크레덴셜 생성
       var provider = OAuthProvider('oidc.kakao');
       var credential = provider.credential(
@@ -197,7 +263,7 @@ class LoginStatus extends ChangeNotifier {
       final userCredential = await FirebaseAuth.instance.signInWithCredential(
         credential,
       );
-      
+
       // 4) 로그인된 유저 확인 및 Null Safety 처리
       final user = userCredential.user;
       if (user == null) {
@@ -209,29 +275,33 @@ class LoginStatus extends ChangeNotifier {
 
       // 5) Firebase ID 토큰을 가져와 저장
       final idToken = await user.getIdToken();
-      developer.log('[6] Firebase ID 토큰 획득 완료', name: 'LoginStatus');
-      
+      AppLogger.debug('Firebase ID 토큰 획득 완료', name: 'LoginStatus');
+
       _firebaseIdToken = idToken;
       _firebaseUid = user.uid;
 
       // 카카오 사용자 정보(이메일) 가져오기
       try {
         final kakaoUser = await UserApi.instance.me();
-        developer.log('Kakao user object 획득 성공', name: 'LoginStatus');
+        AppLogger.debug('Kakao 사용자 정보 획득 성공', name: 'LoginStatus');
         _email = kakaoUser.kakaoAccount?.email;
-        developer.log('Kakao user email: $_email', name: 'LoginStatus');
-      } catch (e) {
-        developer.log('카카오 사용자 정보 획득 실패 (무시됨): $e', name: 'LoginStatus');
+      } catch (e, st) {
+        AppLogger.error(
+          '카카오 사용자 정보 획득 실패 (무시됨)',
+          name: 'LoginStatus',
+          error: e,
+          stackTrace: st,
+        );
       }
 
       // Firebase 유저의 이메일이 비어있을 경우를 대비한 폴백 처리
       if (_email == null || _email!.isEmpty) {
         _email = FirebaseAuth.instance.currentUser?.email;
       }
-      
+
       return _firebaseUid;
     } catch (e, st) {
-      developer.log('[ERROR] 카카오 로그인 실패', name: 'LoginStatus', error: e, stackTrace: st);
+      AppLogger.error('카카오 로그인 실패', name: 'LoginStatus', error: e, stackTrace: st);
       return null;
     }
   }
@@ -245,15 +315,15 @@ class LoginStatus extends ChangeNotifier {
   }) async {
     try {
       String? uid;
-      developer.log("[loginWithProvider] 요청된 provider: $provider", name: 'LoginStatus');
+      AppLogger.debug('소셜 로그인 시작: $provider', name: 'LoginStatus');
       _provider = provider;
-      
+
       // String provider를 Enum으로 변환하여 안전하게 처리
       AuthProvider authProviderType;
       try {
         authProviderType = AuthProvider.values.byName(provider);
       } catch (_) {
-         throw Exception("알 수 없는 provider: $provider");
+        throw Exception("알 수 없는 provider: $provider");
       }
 
       switch (authProviderType) {
@@ -262,64 +332,57 @@ class LoginStatus extends ChangeNotifier {
           break;
         case AuthProvider.APPLE:
           uid = await _signInWithApple();
-          break;        
+          break;
         case AuthProvider.KAKAO:
           uid = await _signInWithKakao();
           break;
         default:
-           // NAVER 등 아직 지원하지 않는 경우 처리
-           throw Exception("지원하지 않는 provider: $provider");
+          // NAVER 등 아직 지원하지 않는 경우 처리
+          throw Exception("지원하지 않는 provider: $provider");
       }
 
       if (uid == null) {
-        developer.log('사용자에 의해 로그인이 취소되었습니다.', name: 'LoginStatus');
+        AppLogger.debug('사용자에 의해 로그인이 취소되었습니다.', name: 'LoginStatus');
         return null;
       }
 
       final idToken = _firebaseIdToken;
-      if (idToken == null) {
+      if (idToken == null || idToken.isEmpty) {
         throw Exception("Firebase ID Token이 존재하지 않습니다.");
       }
 
       // 백엔드 로그인 API 호출
       final res = await _api.login(idToken);
-      developer.log('백엔드 로그인 응답 상태 코드: ${res.statusCode}, uid: $uid', name: 'LoginStatus');
-      
+      AppLogger.debug('백엔드 로그인 응답 상태 코드: ${res.statusCode}', name: 'LoginStatus');
+
       if (res.statusCode == 200) {
-        final body = jsonDecode(res.body);
-        final jwt = body['jwt'];
-        
-        // 백엔드에서 받은 정보로 상태 설정
-        setUser(
-          userId: body['user_id'],
-          uid: uid,
-          jwt: jwt,
-          email: _email,
-          userType: UserType.values.firstWhere(
-            (e) => e.name == (body['user_type'] as String),
-            orElse: () {
-              developer.log('알 수 없는 사용자 유형: ${body['user_type']}. 기본값 CHILD로 설정됩니다.', name: 'LoginStatus');
-              return UserType.CHILD;
-            },
-          ),
-        );
-        
-        developer.log('로그인 프로세스 완료 성공: userId=${body['user_id']}', name: 'LoginStatus');
+        final decoded = jsonDecode(utf8.decode(res.bodyBytes));
+        if (decoded is! Map<String, dynamic> ||
+            !applyAuthResponse(body: decoded, uid: uid, email: _email)) {
+          throw Exception('서버 로그인 응답 형식이 올바르지 않습니다.');
+        }
+
+        AppLogger.debug('로그인 프로세스 완료 성공', name: 'LoginStatus');
         return {'success': true, 'email': _email};
       } else if (res.statusCode == 404) {
-        developer.log('사용자 정보 없음, 회원가입 필요', name: 'LoginStatus');
+        AppLogger.debug('사용자 정보 없음, 회원가입 필요', name: 'LoginStatus');
         return {'success': false, 'email': _email};
       } else {
-        throw Exception('서버 에러: ${res.statusCode} ${res.body}');
+        throw Exception('서버 에러: ${res.statusCode}');
       }
     } catch (e, st) {
-      developer.log("loginWithProvider 처리 중 오류 발생", name: 'LoginStatus', error: e, stackTrace: st);
+      AppLogger.error(
+        'loginWithProvider 처리 중 오류 발생',
+        name: 'LoginStatus',
+        error: e,
+        stackTrace: st,
+      );
       return null;
     }
   }
 
   /// 로그아웃을 수행합니다.
-  /// 모든 소셜 로그인 연결을 해제하고 내부 상태를 초기화합니다.
+  /// 백엔드 토큰 폐기를 먼저 요청한 뒤, 로컬 상태와 소셜 로그인 세션을 모두 초기화합니다.
   Future<void> logout() async {
     if (_isLoggingOut) return;
 
@@ -327,46 +390,65 @@ class LoginStatus extends ChangeNotifier {
     notifyListeners();
 
     try {
-      developer.log('로그아웃 프로세스 시작', name: 'LoginStatus');
-      
-      // 상태 변수 초기화
+      AppLogger.debug('로그아웃 프로세스 시작', name: 'LoginStatus');
+
+      // 1) 유효한 JWT가 있다면 로컬 토큰 제거 전에 서버 측 로그아웃(토큰 폐기) 요청
+      final hasActiveJwt =
+          (_jwt != null && _jwt!.trim().isNotEmpty) ||
+          (_api.jwt != null && _api.jwt!.trim().isNotEmpty);
+      if (hasActiveJwt) {
+        try {
+          await _api.logout();
+        } catch (e, st) {
+          AppLogger.error(
+            '백엔드 로그아웃 요청 실패 (로컬 로그아웃 계속 진행)',
+            name: 'LoginStatus',
+            error: e,
+            stackTrace: st,
+          );
+        }
+      }
+
+      // 2) 로컬 상태 변수 초기화 및 API 토큰 제거(null)
       _userId = null;
       _firebaseUid = null;
       _isLoggedIn = false;
+      _isGuest = false;
       _firebaseIdToken = null;
       _jwt = null;
+      _provider = null;
       _email = null;
       _userType = null;
-      
-      // API 인스턴스 JWT 초기화
-      _api.setJwt(''); // 또는 명시적인 clear 메소드가 있다면 사용
+      _api.clearJwt();
 
-      // 병렬로 각 제공자의 로그아웃 수행 (하나가 실패해도 나머지는 진행)
+      // 3) 병렬로 각 제공자의 로그아웃 수행 (하나가 실패해도 나머지는 진행)
       await Future.wait([
-        FirebaseAuth.instance.signOut()
+        FirebaseAuth.instance
+            .signOut()
             .then((_) => true)
             .catchError((e) {
-              developer.log('Firebase signOut 실패 (무시됨): $e', name: 'LoginStatus');
+              AppLogger.debug('Firebase signOut 실패 (무시됨)', name: 'LoginStatus');
               return false;
             }),
-        GoogleSignIn().disconnect()
+        GoogleSignIn()
+            .disconnect()
             .then((_) => true)
             .catchError((e) {
-              developer.log('Google disconnect 실패 (무시됨): $e', name: 'LoginStatus');
+              AppLogger.debug('Google disconnect 실패 (무시됨)', name: 'LoginStatus');
               return false;
             }),
-        UserApi.instance.logout()
+        UserApi.instance
+            .logout()
             .then((_) => true)
             .catchError((e) {
-              developer.log('Kakao logout 실패 (무시됨): $e', name: 'LoginStatus');
+              AppLogger.debug('Kakao logout 실패 (무시됨)', name: 'LoginStatus');
               return false;
             }),
       ]);
-      
-      developer.log('로그아웃 성공', name: 'LoginStatus');
 
+      AppLogger.debug('로그아웃 성공', name: 'LoginStatus');
     } catch (e, st) {
-      developer.log('로그아웃 실패', name: 'LoginStatus', error: e, stackTrace: st);
+      AppLogger.error('로그아웃 실패', name: 'LoginStatus', error: e, stackTrace: st);
     } finally {
       _isLoggingOut = false;
       notifyListeners();

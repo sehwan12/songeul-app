@@ -1,42 +1,88 @@
 import 'dart:convert';
-import 'dart:typed_data';
+import 'dart:io';
+import 'package:aiwriting_collection/config/app_config.dart';
 import 'package:aiwriting_collection/model/content/mission_record.dart';
 import 'package:aiwriting_collection/model/content/practice.dart';
 import 'package:aiwriting_collection/model/content/stats.dart';
 import 'package:aiwriting_collection/model/content/steps.dart';
 import 'package:aiwriting_collection/model/content/user_profile.dart';
+import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:http_parser/http_parser.dart';
-import 'dart:io';
 import 'package:image_picker/image_picker.dart';
 
-const int maxProfileImageSize = 10 * 1024 * 1024; // 2MB
+/// 프로필 이미지 최대 허용 크기(10MB)
+const int maxProfileImageSize = 10 * 1024 * 1024;
 
-//싱글톤 패턴 적용
+/// 백엔드 REST API 통신을 담당하는 싱글톤 클라이언트입니다.
+///
+/// 기본 서버 주소는 [AppConfig.normalizedApiBaseUrl]을 사용하며,
+/// 테스트 또는 별도 환경 주입 시 [baseUrl]과 [client]를 전달할 수 있습니다.
 class Api {
-  //static const _baseUrl = 'https://52.78.166.204/api';
-  static const _baseUrl = 'http://localhost:8000/api';
-  //static const _baseUrl = 'https://allyn-unroughened-moises.ngrok-free.dev/api';
   static Api? _instance;
   final http.Client _client;
+  final String _baseUrl;
   String? _jwt;
 
-  // 로그인 후에 저장된 JWT
+  /// 현재 설정된 JWT 토큰(읽기 전용)을 반환합니다.
+  String? get jwt => _jwt;
+
+  /// 현재 사용 중인 정규화된 API 기본 URL을 반환합니다.
+  String get baseUrl => _baseUrl;
+
+  /// 인증이 필요한 요청에 사용할 공통 JSON 헤더를 생성합니다.
+  /// JWT가 비어 있거나 공백뿐인 경우 `Authorization` 헤더를 생략합니다.
   Map<String, String> get _headers {
-    final h = {'Content-Type': 'application/json'};
-    if (_jwt != null) h['Authorization'] = 'Bearer $_jwt';
-    return h;
+    final headers = <String, String>{'Content-Type': 'application/json'};
+    if (_jwt != null && _jwt!.isNotEmpty) {
+      headers['Authorization'] = 'Bearer $_jwt';
+    }
+    return headers;
   }
 
-  Api._internal(this._client, this._jwt);
+  /// 멀티파트 요청 등 별도 헤더 맵에 유효한 JWT만 안전하게 주입합니다.
+  void _attachAuthHeader(Map<String, String> headers) {
+    if (_jwt != null && _jwt!.isNotEmpty) {
+      headers['Authorization'] = 'Bearer $_jwt';
+    }
+  }
 
-  factory Api({http.Client? client, String? jwt}) {
-    _instance ??= Api._internal(client ?? http.Client(), jwt);
+  Api._internal(this._client, this._jwt, this._baseUrl);
+
+  /// 싱글톤 [Api] 인스턴스를 반환합니다.
+  factory Api({http.Client? client, String? jwt, String? baseUrl}) {
+    _instance ??= Api._internal(
+      client ?? http.Client(),
+      _normalizeJwt(jwt),
+      AppConfig.normalizeBaseUrl(baseUrl ?? AppConfig.normalizedApiBaseUrl),
+    );
     return _instance!;
   }
 
+  /// 단위 테스트 간 싱글톤 상태 격리를 위한 초기화 헬퍼입니다.
+  @visibleForTesting
+  static void resetForTesting() {
+    _instance = null;
+  }
+
+  /// JWT 문자열의 앞뒤 공백을 제거하고 빈 값이면 `null`로 정규화합니다.
+  static String? _normalizeJwt(String? jwt) {
+    final trimmed = jwt?.trim();
+    if (trimmed == null || trimmed.isEmpty) {
+      return null;
+    }
+    return trimmed;
+  }
+
+  /// 이후 API 요청에 사용할 JWT를 설정합니다.
+  /// `null` 또는 빈 문자열을 전달하면 인증 헤더가 제거됩니다.
   void setJwt(String? jwt) {
-    _jwt = jwt;
+    _jwt = _normalizeJwt(jwt);
+  }
+
+  /// 저장된 JWT를 명시적으로 제거합니다.
+  void clearJwt() {
+    _jwt = null;
   }
 
   // --- Helpers: normalize file input and infer content type ---
@@ -69,27 +115,27 @@ class Api {
     return MediaType('image', 'jpeg');
   }
 
-  /// 로그인
+  /// Firebase ID 토큰으로 백엔드 로그인을 요청합니다.
   Future<http.Response> login(String idToken) {
-    return http.post(
+    return _client.post(
       Uri.parse('$_baseUrl/auth/login'),
       headers: _headers,
       body: jsonEncode({'id_token': idToken}),
     );
   }
 
+  /// 백엔드에 현재 세션의 로그아웃(토큰 폐기)을 요청합니다.
   Future<http.Response> logout() {
-    return http.post(Uri.parse('$_baseUrl/auth/logout'), headers: _headers);
+    return _client.post(Uri.parse('$_baseUrl/auth/logout'), headers: _headers);
   }
 
+  /// 신규 회원 가입을 요청합니다.
   Future<http.Response> signup(Map<String, dynamic> payload) async {
     final uri = Uri.parse('$_baseUrl/auth/signup');
     final req = http.MultipartRequest('POST', uri);
 
     // JWT가 필요한 경우에만 Authorization 추가 (대부분의 signup은 불필요)
-    if (_jwt != null) {
-      req.headers['Authorization'] = 'Bearer $_jwt';
-    }
+    _attachAuthHeader(req.headers);
 
     // 필수 필드 매핑 (키 변형도 수용)
     final idToken = payload['id_token'] ?? payload['idToken'];
@@ -119,6 +165,24 @@ class Api {
       'birthdate': birthdate.toString(), // ISO 8601 문자열 기대
     });
 
+    // 약관·개인정보·만 14세 미만 법정대리인 동의 이력(선택 메타데이터) 전송
+    const optionalConsentFields = <String>[
+      'terms_agreed',
+      'privacy_agreed',
+      'policy_version',
+      'agreed_at',
+      'is_under_14',
+      'guardian_consent',
+      'guardian_name',
+      'guardian_contact',
+    ];
+    for (final key in optionalConsentFields) {
+      final value = payload[key];
+      if (value != null && value.toString().trim().isNotEmpty) {
+        req.fields[key] = value.toString();
+      }
+    }
+
     // 선택적 파일 업로드 (문자열/파일/XFile 모두 수용)
     final fileRef =
         payload['filePath'] ??
@@ -139,7 +203,7 @@ class Api {
       );
     }
 
-    final streamed = await req.send();
+    final streamed = await _client.send(req);
     return await http.Response.fromStream(streamed);
   }
 
@@ -222,7 +286,6 @@ class Api {
       throw Exception('프로필 조회 실패 (${res.statusCode}): $decodedError');
     }
     final raw = utf8.decode(res.bodyBytes);
-    print('API raw response: $raw');
     final jsonMap = jsonDecode(raw);
     final payload =
         (jsonMap is Map<String, dynamic> && jsonMap.containsKey('data'))
@@ -254,9 +317,7 @@ class Api {
     final uri = Uri.parse('$_baseUrl/user/uploadProfileImage/$userId');
     final req = http.MultipartRequest('POST', uri);
 
-    if (_jwt != null) {
-      req.headers['Authorization'] = 'Bearer $_jwt';
-    }
+    _attachAuthHeader(req.headers);
 
     req.files.add(
       http.MultipartFile.fromBytes(
@@ -267,7 +328,7 @@ class Api {
       ),
     );
 
-    final streamed = await req.send();
+    final streamed = await _client.send(req);
     final body = await streamed.stream.bytesToString();
 
     if (streamed.statusCode != 200) {
@@ -289,9 +350,9 @@ class Api {
     return url;
   }
 
-  /// 글씨 평가 결과를 서버에 전송
+  /// AI 연습용 텍스트 생성을 서버에 요청합니다.
   Future<http.Response> requestAiText(Map<String, dynamic> payload) {
-    return http.post(
+    return _client.post(
       Uri.parse('$_baseUrl/text/generate'),
       headers: _headers,
       body: jsonEncode(payload),
