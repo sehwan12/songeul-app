@@ -1,25 +1,34 @@
+import 'dart:convert';
+import 'dart:io';
+import 'package:aiwriting_collection/config/app_config.dart';
 import 'package:aiwriting_collection/design_system/app_layout.dart';
 import 'package:aiwriting_collection/design_system/app_tokens.dart';
+import 'package:aiwriting_collection/model/common/type_enum.dart';
+import 'package:aiwriting_collection/model/provider/language_provider.dart';
+import 'package:aiwriting_collection/utils/age_consent_validator.dart';
+import 'package:aiwriting_collection/utils/app_logger.dart';
+import 'package:aiwriting_collection/utils/policy_launcher.dart';
 import 'package:firebase_auth/firebase_auth.dart';
-import 'package:flutter/material.dart';
-import 'package:provider/provider.dart';
-import 'package:image_picker/image_picker.dart';
-import 'dart:io';
-import '../../model/provider/login_status.dart';
-import '../../api.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/material.dart';
+import 'package:image_picker/image_picker.dart';
 import 'package:intl/intl.dart';
+import 'package:provider/provider.dart';
+import '../../api.dart';
+import '../../model/provider/login_status.dart';
 
 class SignScreen extends StatefulWidget {
-  // ✅ 디버그 프리뷰용(선택): 릴리즈 빌드에는 영향 없음
+  // ✅ 디버그 프리뷰·테스트용(선택): 릴리즈 빌드에는 영향 없음
   final String? debugEmail;
   final String? debugProvider;
+  final DateTime? debugBirthdate;
   final bool useMockApi;
 
   const SignScreen({
     super.key,
     this.debugEmail,
     this.debugProvider,
+    this.debugBirthdate,
     this.useMockApi = false,
   });
   @override
@@ -32,10 +41,28 @@ class _SignScreenState extends State<SignScreen> {
   final _formKey = GlobalKey<FormState>();
   final TextEditingController _emailController = TextEditingController();
   final TextEditingController _nicknameController = TextEditingController();
+  final TextEditingController _guardianNameController = TextEditingController();
+  final TextEditingController _guardianContactController =
+      TextEditingController();
   final _dateFmt = DateFormat('yyyy.MM.dd'); // 2000.01.01 형식
   DateTime? _birthdate;
   File? _profileImage;
   String _provider = '';
+
+  // 필수 약관 및 만 14세 미만 법정대리인 동의 상태
+  bool _agreedToTerms = false;
+  bool _agreedToPrivacy = false;
+  bool _agreedByGuardian = false;
+
+  /// 선택된 생년월일 기준으로 만 14세 미만 아동(법정대리인 동의 대상)인지 여부입니다.
+  bool get _requiresGuardianConsent =>
+      _birthdate != null && AgeConsentValidator.isUnderFourteen(_birthdate!);
+
+  /// 필수 약관 및 조건부 법정대리인 동의가 모두 충족되었는지 여부를 반환합니다.
+  bool get _hasRequiredConsents =>
+      _agreedToTerms &&
+      _agreedToPrivacy &&
+      (!_requiresGuardianConsent || _agreedByGuardian);
   InputDecoration _deco(String label) => InputDecoration(
     labelText: label,
     filled: true,
@@ -62,6 +89,18 @@ class _SignScreenState extends State<SignScreen> {
   @override
   void initState() {
     super.initState();
+    if (kDebugMode && widget.debugBirthdate != null) {
+      _birthdate = widget.debugBirthdate;
+    }
+  }
+
+  @override
+  void dispose() {
+    _emailController.dispose();
+    _nicknameController.dispose();
+    _guardianNameController.dispose();
+    _guardianContactController.dispose();
+    super.dispose();
   }
 
   @override
@@ -76,8 +115,9 @@ class _SignScreenState extends State<SignScreen> {
       if (_emailController.text != overrideEmail) {
         _emailController.text = overrideEmail;
       }
-      print(
-        "[SignScreen][DEBUG PREVIEW] provider=$_provider, email=${_emailController.text}",
+      AppLogger.debug(
+        '회원가입 디버그 프리뷰 초기화 (provider=$_provider)',
+        name: 'SignScreen',
       );
       return; // 아래 실제 라우트/Firebase 분기 생략
     }
@@ -105,9 +145,7 @@ class _SignScreenState extends State<SignScreen> {
       _emailController.text = effectiveEmail;
     }
 
-    print(
-      "[SignScreen] didChangeDependencies, provider: '$_provider', email: '${_emailController.text}'",
-    );
+    AppLogger.debug('회원가입 화면 초기화 (provider=$_provider)', name: 'SignScreen');
   }
 
   @override
@@ -248,14 +286,50 @@ class _SignScreenState extends State<SignScreen> {
             ),
             // Birthdate picker
             Padding(
-              padding: EdgeInsets.only(bottom: verticalSpacingLarge),
+              padding: EdgeInsets.only(bottom: verticalSpacing),
               child: _buildBirthdateBox(),
+            ),
+            // 필수 이용약관·개인정보처리방침 및 만 14세 미만 법정대리인 동의 영역
+            Padding(
+              padding: EdgeInsets.only(bottom: verticalSpacingLarge),
+              child: _buildConsentSection(textStyle),
             ),
             _buildPrimaryButton(
               onPressed:
                   _isLoading
                       ? null
                       : () async {
+                        final messenger = ScaffoldMessenger.of(context);
+                        final navigator = Navigator.of(context);
+                        final loginStatus = context.read<LoginStatus>();
+                        final languageProvider =
+                            context.read<LanguageProvider>();
+
+                        void showNotice(String message) {
+                          messenger
+                            ..hideCurrentSnackBar()
+                            ..showSnackBar(SnackBar(content: Text(message)));
+                        }
+
+                        // 1) 필수 약관 및 만 14세 미만 법정대리인 동의 여부 선검증
+                        if (!_agreedToTerms || !_agreedToPrivacy) {
+                          showNotice('필수 이용약관 및 개인정보처리방침에 동의해주세요.');
+                          return;
+                        }
+                        if (_birthdate == null) {
+                          showNotice('생년월일을 선택해주세요.');
+                          return;
+                        }
+                        if (_requiresGuardianConsent && !_agreedByGuardian) {
+                          showNotice('만 14세 미만 아동은 법정대리인 동의가 필요합니다.');
+                          return;
+                        }
+                        if (!_formKey.currentState!.validate() ||
+                            !_hasRequiredConsents) {
+                          showNotice('입력값을 확인해주세요.');
+                          return;
+                        }
+
                         setState(() => _isLoading = true);
                         try {
                           if (kDebugMode && widget.useMockApi) {
@@ -263,60 +337,123 @@ class _SignScreenState extends State<SignScreen> {
                               const Duration(milliseconds: 300),
                             );
                             if (!mounted) return;
-                            debugPrint(
-                              '[DEBUG PREVIEW] signup payload (mock) -> '
-                              'email=${_emailController.text}, provider=$_provider',
+                            AppLogger.debug(
+                              '회원가입 디버그 프리뷰 완료 (mock, provider=$_provider)',
+                              name: 'SignScreen',
                             );
-                            ScaffoldMessenger.of(context).showSnackBar(
+                            messenger.showSnackBar(
                               const SnackBar(
                                 content: Text('디버그 프리뷰: 회원가입 성공(모의)'),
                               ),
                             );
-                            Navigator.pushReplacementNamed(context, '/home');
+                            navigator.pushReplacementNamed('/home');
                             return;
                           }
 
-                          if (!_formKey.currentState!.validate() ||
-                              _birthdate == null) {
-                            if (mounted) {
-                              ScaffoldMessenger.of(context).showSnackBar(
-                                const SnackBar(content: Text('입력값을 확인해주세요.')),
-                              );
-                            }
-                            return;
+                          final currentUser = FirebaseAuth.instance.currentUser;
+                          if (currentUser == null) {
+                            throw Exception('인증된 사용자 세션이 없습니다.');
                           }
 
-                          await FirebaseAuth.instance.currentUser!.getIdToken(
+                          // 강제 갱신된 최신 Firebase ID 토큰 반환값을 직접 사용합니다.
+                          final freshIdToken = await currentUser.getIdToken(
                             true,
                           );
                           if (!mounted) return;
-                          final idToken =
-                              context.read<LoginStatus>().firebaseIdToken;
-                          _provider =
-                              context.read<LoginStatus>().lastProvider ?? '';
-                          if (idToken == null || idToken.isEmpty) {
-                            throw Exception('No ID token');
+                          if (freshIdToken == null || freshIdToken.isEmpty) {
+                            throw Exception('인증 토큰 갱신에 실패했습니다.');
                           }
 
-                          final payload = {
-                            'id_token': idToken,
+                          _provider = loginStatus.lastProvider ?? _provider;
+
+                          final payload = <String, dynamic>{
+                            'id_token': freshIdToken,
                             'provider': _provider,
-                            'email': _emailController.text,
-                            'nickname': _nicknameController.text,
+                            'email': _emailController.text.trim(),
+                            'nickname': _nicknameController.text.trim(),
                             'birthdate': _birthdate!.toIso8601String(),
                             'filePath': _profileImage?.path,
+                            'terms_agreed': _agreedToTerms,
+                            'privacy_agreed': _agreedToPrivacy,
+                            'policy_version': AppConfig.policyVersion,
+                            'agreed_at': DateTime.now().toUtc().toIso8601String(),
+                            'is_under_14': _requiresGuardianConsent,
+                            if (_requiresGuardianConsent) ...{
+                              'guardian_consent': _agreedByGuardian,
+                              'guardian_name':
+                                  _guardianNameController.text.trim(),
+                              'guardian_contact':
+                                  _guardianContactController.text.trim(),
+                            },
                           };
 
-                          await api.signup(payload);
+                          final res = await api.signup(payload);
+                          if (res.statusCode != 200 && res.statusCode != 201) {
+                            throw Exception('회원가입 요청 실패 (${res.statusCode})');
+                          }
+
+                          // 회원가입 응답의 JWT 및 사용자 정보를 세션에 반영합니다.
+                          var sessionApplied = false;
+                          if (res.bodyBytes.isNotEmpty) {
+                            final decoded = jsonDecode(
+                              utf8.decode(res.bodyBytes),
+                            );
+                            if (decoded is Map<String, dynamic>) {
+                              sessionApplied = loginStatus.applyAuthResponse(
+                                body: decoded,
+                                uid: currentUser.uid,
+                                email: _emailController.text.trim(),
+                              );
+                            }
+                          }
+
+                          // 서버가 회원가입 응답에 JWT를 포함하지 않은 경우 로그인 API로 세션을 확정합니다.
+                          if (!sessionApplied) {
+                            final loginRes = await api.login(freshIdToken);
+                            if (loginRes.statusCode != 200) {
+                              throw Exception(
+                                '회원가입 후 세션 동기화 실패 (${loginRes.statusCode})',
+                              );
+                            }
+                            final loginDecoded = jsonDecode(
+                              utf8.decode(loginRes.bodyBytes),
+                            );
+                            if (loginDecoded is! Map<String, dynamic> ||
+                                !loginStatus.applyAuthResponse(
+                                  body: loginDecoded,
+                                  uid: currentUser.uid,
+                                  email: _emailController.text.trim(),
+                                )) {
+                              throw Exception('회원가입 후 세션 정보 파싱에 실패했습니다.');
+                            }
+                          }
+
+                          // 설정된 사용자 유형에 맞춰 앱 언어를 동기화합니다.
+                          if (loginStatus.userType == UserType.FOREIGN) {
+                            languageProvider.changeLanguage(const Locale('en'));
+                          } else {
+                            languageProvider.changeLanguage(const Locale('ko'));
+                          }
+
                           if (!mounted) return;
-                          debugPrint('회원 가입 성공: $payload');
-                          Navigator.pushReplacementNamed(context, '/home');
-                        } catch (e) {
-                          await FirebaseAuth.instance.signOut();
+                          AppLogger.debug(
+                            '회원가입 및 세션 동기화 완료',
+                            name: 'SignScreen',
+                          );
+                          navigator.pushReplacementNamed('/home');
+                        } catch (e, st) {
+                          AppLogger.error(
+                            '회원가입 처리 실패',
+                            name: 'SignScreen',
+                            error: e,
+                            stackTrace: st,
+                          );
+                          await loginStatus.logout();
                           if (!mounted) return;
-                          context.read<LoginStatus>().logout();
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            SnackBar(content: Text('회원가입에 실패했습니다: $e')),
+                          messenger.showSnackBar(
+                            const SnackBar(
+                              content: Text('회원가입에 실패했습니다. 잠시 후 다시 시도해주세요.'),
+                            ),
                           );
                         } finally {
                           if (mounted) setState(() => _isLoading = false);
@@ -445,7 +582,16 @@ class _SignScreenState extends State<SignScreen> {
             );
           },
         );
-        if (date != null) setState(() => _birthdate = date);
+        if (date != null) {
+          setState(() {
+            _birthdate = date;
+            if (!AgeConsentValidator.isUnderFourteen(date)) {
+              _agreedByGuardian = false;
+              _guardianNameController.clear();
+              _guardianContactController.clear();
+            }
+          });
+        }
       },
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
@@ -473,6 +619,134 @@ class _SignScreenState extends State<SignScreen> {
           ],
         ),
       ),
+    );
+  }
+
+  /// 필수 약관·개인정보처리방침 동의 및 만 14세 미만 아동 법정대리인 동의 섹션을 구성합니다.
+  Widget _buildConsentSection(TextStyle textStyle) {
+    return Container(
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: const Color(0xFFE5E5E5), width: 1.2),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          _buildConsentRow(
+            key: const Key('terms_consent_checkbox'),
+            value: _agreedToTerms,
+            label: '[필수] 이용약관 동의',
+            onChanged: (v) => setState(() => _agreedToTerms = v ?? false),
+            onViewPolicy: () => PolicyLauncher.openTermsOfService(context),
+          ),
+          _buildConsentRow(
+            key: const Key('privacy_consent_checkbox'),
+            value: _agreedToPrivacy,
+            label: '[필수] 개인정보처리방침 동의',
+            onChanged: (v) => setState(() => _agreedToPrivacy = v ?? false),
+            onViewPolicy: () => PolicyLauncher.openPrivacyPolicy(context),
+          ),
+          if (_requiresGuardianConsent) ...[
+            const Divider(height: 20),
+            Container(
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(
+                color: const Color(0xFFF4FAEC),
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: const Color(0xFFB6E388)),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  const Text(
+                    '만 14세 미만 아동은 법정대리인(보호자) 동의가 필요합니다.',
+                    style: TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w700,
+                      color: Color(0xFF2E5A1C),
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  _buildConsentRow(
+                    key: const Key('guardian_consent_checkbox'),
+                    value: _agreedByGuardian,
+                    label: '[필수] 법정대리인(보호자) 동의 확인',
+                    onChanged:
+                        (v) => setState(() => _agreedByGuardian = v ?? false),
+                  ),
+                  const SizedBox(height: 8),
+                  TextFormField(
+                    key: const Key('guardian_name_field'),
+                    controller: _guardianNameController,
+                    style: textStyle,
+                    decoration: _deco('법정대리인 성명'),
+                    validator:
+                        (v) =>
+                            _requiresGuardianConsent
+                                ? AgeConsentValidator.validateGuardianName(v)
+                                : null,
+                  ),
+                  const SizedBox(height: 10),
+                  TextFormField(
+                    key: const Key('guardian_contact_field'),
+                    controller: _guardianContactController,
+                    style: textStyle,
+                    decoration: _deco('법정대리인 이메일 또는 연락처'),
+                    validator:
+                        (v) =>
+                            _requiresGuardianConsent
+                                ? AgeConsentValidator.validateGuardianContact(v)
+                                : null,
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  /// 개별 약관/동의 체크박스 행을 생성하는 공용 헬퍼 위젯입니다.
+  Widget _buildConsentRow({
+    required Key key,
+    required bool value,
+    required String label,
+    required ValueChanged<bool?> onChanged,
+    VoidCallback? onViewPolicy,
+  }) {
+    return Row(
+      children: [
+        Checkbox(
+          key: key,
+          value: value,
+          activeColor: const Color(0xFF7BB661),
+          onChanged: onChanged,
+        ),
+        Expanded(
+          child: GestureDetector(
+            onTap: () => onChanged(!value),
+            child: Text(
+              label,
+              style: const TextStyle(fontSize: 13.5, color: Colors.black87),
+            ),
+          ),
+        ),
+        if (onViewPolicy != null)
+          TextButton(
+            onPressed: onViewPolicy,
+            child: const Text(
+              '보기',
+              style: TextStyle(
+                fontSize: 12.5,
+                fontWeight: FontWeight.w600,
+                color: Color(0xFF466437),
+              ),
+            ),
+          ),
+      ],
     );
   }
 

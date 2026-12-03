@@ -8,6 +8,7 @@ import '../../model/provider/login_status.dart';
 import 'package:flutter/foundation.dart'; // kDebugMode
 import 'package:aiwriting_collection/screen/auth/sign_screen.dart';
 import 'package:aiwriting_collection/generated/app_localizations.dart';
+import 'package:aiwriting_collection/utils/policy_launcher.dart';
 
 class LoginScreen extends StatefulWidget {
   const LoginScreen({super.key});
@@ -22,10 +23,6 @@ class _LoginScreenState extends State<LoginScreen> {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    // print("✅ [LoginScreen 진입]");
-    // print("JWT: ${login.jwt}");
-    // print("UID: ${login.uid}");
-    // print("isLoggedIn: ${login.isLoggedIn}");
   }
 
   void _updateLanguageBasedOnUserType() {
@@ -196,8 +193,8 @@ class _LoginScreenState extends State<LoginScreen> {
                       foreground: Colors.black87,
                       border: const BorderSide(color: Colors.black12),
                       onPressed: () {
-                        // 기존 기능 그대로
-                        context.read<LoginStatus>().loginAsGuest('Sehwan');
+                        // 실계정 식별자를 하드코딩하지 않고 익명 게스트 모드로 진입합니다.
+                        context.read<LoginStatus>().loginAsGuest();
                       },
                     ),
 
@@ -213,44 +210,9 @@ class _LoginScreenState extends State<LoginScreen> {
                       ),
                     ),
 
-                    // (옵션) 약관 링크 두 개
+                    // 약관 링크 두 개
                     SizedBox(height: 6 * scale),
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        TextButton(
-                          onPressed: () {
-                            /* TODO: 약관 화면 */
-                          },
-                          child: Text(
-                            appLocalizations.termsOfService,
-                            style: TextStyle(
-                              fontSize: 12 * scale,
-                              color: Colors.black87,
-                            ),
-                          ),
-                        ),
-                        Text(
-                          ' · ',
-                          style: TextStyle(
-                            color: Colors.black87,
-                            fontSize: 12 * scale,
-                          ),
-                        ),
-                        TextButton(
-                          onPressed: () {
-                            /* TODO: 개인정보처리방침 */
-                          },
-                          child: Text(
-                            appLocalizations.privacyPolicy,
-                            style: TextStyle(
-                              fontSize: 12 * scale,
-                              color: Colors.black87,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
+                    _buildPolicyLinksRow(context, scale, appLocalizations),
 
                     // (선택) 게스트 체험 링크가 필요하면 아래 주석 해제
                     // SizedBox(height: 6 * scale),
@@ -392,8 +354,8 @@ class _LoginScreenState extends State<LoginScreen> {
                       foreground: Colors.black87,
                       border: const BorderSide(color: Colors.black12),
                       onPressed: () {
-                        // 기존 기능 그대로
-                        context.read<LoginStatus>().loginAsGuest('Sehwan');
+                        // 실계정 식별자를 하드코딩하지 않고 익명 게스트 모드로 진입합니다.
+                        context.read<LoginStatus>().loginAsGuest();
                       },
                     ),
 
@@ -413,42 +375,7 @@ class _LoginScreenState extends State<LoginScreen> {
                     _buildDebugSignPreviewButton(context),
 
                     // 약관 링크
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        TextButton(
-                          onPressed: () {
-                            /* TODO: 약관 화면 */
-                          },
-                          child: Text(
-                            appLocalizations.termsOfService,
-                            style: TextStyle(
-                              fontSize: 12 * scale,
-                              color: Colors.black87,
-                            ),
-                          ),
-                        ),
-                        Text(
-                          ' · ',
-                          style: TextStyle(
-                            color: Colors.black87,
-                            fontSize: 12 * scale,
-                          ),
-                        ),
-                        TextButton(
-                          onPressed: () {
-                            /* TODO: 개인정보처리방침 */
-                          },
-                          child: Text(
-                            appLocalizations.privacyPolicy,
-                            style: TextStyle(
-                              fontSize: 12 * scale,
-                              color: Colors.black87,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
+                    _buildPolicyLinksRow(context, scale, appLocalizations),
 
                     SizedBox(height: 24 * scale),
                   ],
@@ -460,6 +387,33 @@ class _LoginScreenState extends State<LoginScreen> {
       ),
     );
   }
+}
+
+Widget _buildPolicyLinksRow(
+  BuildContext context,
+  double scale,
+  AppLocalizations appLocalizations,
+) {
+  return Row(
+    mainAxisAlignment: MainAxisAlignment.center,
+    children: [
+      TextButton(
+        onPressed: () => PolicyLauncher.openTermsOfService(context),
+        child: Text(
+          appLocalizations.termsOfService,
+          style: TextStyle(fontSize: 12 * scale, color: Colors.black87),
+        ),
+      ),
+      Text(' · ', style: TextStyle(color: Colors.black87, fontSize: 12 * scale)),
+      TextButton(
+        onPressed: () => PolicyLauncher.openPrivacyPolicy(context),
+        child: Text(
+          appLocalizations.privacyPolicy,
+          style: TextStyle(fontSize: 12 * scale, color: Colors.black87),
+        ),
+      ),
+    ],
+  );
 }
 
 Widget _socialBtn(
