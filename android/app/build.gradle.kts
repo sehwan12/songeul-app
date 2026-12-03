@@ -60,9 +60,13 @@ android {
         getByName("release") {
             // 릴리즈 빌드는 위에서 정의한 release 서명을 사용합니다.
             signingConfig = signingConfigs.getByName("release")
-            // 릴리즈 빌드 시 코드 난독화 및 최적화를 활성화할 수 있습니다.
-            // isMinifyEnabled = true
-            // proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+            // 릴리즈 빌드 코드 난독화 및 미사용 리소스 축소 활성화 (PF-010)
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro"
+            )
         }
     }
 }

@@ -4,6 +4,7 @@ import 'package:aiwriting_collection/model/content/practice.dart';
 import 'package:aiwriting_collection/model/common/type_enum.dart';
 import 'package:aiwriting_collection/screen/free_study/free_studypage.dart';
 import 'package:aiwriting_collection/widget/practice/word_tile.dart';
+import 'package:aiwriting_collection/utils/app_logger.dart';
 import 'package:flutter/material.dart';
 import 'package:aiwriting_collection/widget/common/back_button.dart';
 import 'package:aiwriting_collection/generated/app_localizations.dart';
@@ -54,8 +55,9 @@ class LetterWritingScreen extends StatelessWidget {
                   )
                   .toList();
 
-          print(
+          AppLogger.debug(
             'consonantRows length: ${consonantRows.length}, vowelRows length: ${vowelRows.length}',
+            name: 'LetterWritingScreen',
           );
 
           return SingleChildScrollView(

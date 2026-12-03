@@ -10,6 +10,7 @@ import 'package:aiwriting_collection/screen/home/writing_page.dart';
 import 'package:aiwriting_collection/widget/home/character_button.dart';
 import 'package:aiwriting_collection/widget/dialog/mini_dialog.dart';
 import 'package:aiwriting_collection/widget/home/study_step.dart';
+import 'package:aiwriting_collection/utils/app_logger.dart';
 import 'package:flutter/material.dart';
 import 'package:aiwriting_collection/generated/app_localizations.dart';
 
@@ -204,7 +205,10 @@ class _HomeScreenState extends State<HomeScreen> {
               .where((r) => r.isCleared)
               .map((r) => r.stepId)
               .fold(0, (prev, curr) => curr > prev ? curr : prev);
-          print('Max cleared step: $maxCleared');
+          AppLogger.debug(
+            'Max cleared step: $maxCleared',
+            name: 'HomeScreen',
+          );
           final enableUpTo = maxCleared + 1;
 
           final int count = steps.length;
@@ -548,7 +552,10 @@ class _HomeScreenState extends State<HomeScreen> {
               records.where((r) => r.isCleared).map((r) => r.stepId).toList();
           final maxCleared =
               cleared.isEmpty ? 0 : cleared.reduce((a, b) => a > b ? a : b);
-          print('Max cleared step: $maxCleared');
+          AppLogger.debug(
+            'Max cleared step: $maxCleared',
+            name: 'HomeScreen',
+          );
           final enableUpTo = maxCleared + 1;
 
           final int count = steps.length;

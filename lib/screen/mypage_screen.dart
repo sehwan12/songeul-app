@@ -10,6 +10,7 @@ import 'package:flutter/foundation.dart';
 import 'package:image/image.dart' as img;
 import 'package:image_picker/image_picker.dart';
 import 'package:provider/provider.dart';
+import 'package:aiwriting_collection/utils/app_logger.dart';
 import 'package:flutter/material.dart';
 import 'package:aiwriting_collection/generated/app_localizations.dart';
 
@@ -159,8 +160,12 @@ class _MypageScreenState extends State<MypageScreen> {
         _loadingProfile = false;
       });
     } catch (e, st) {
-      print('❌ _loadUserProfile error: $e');
-      print(st);
+      AppLogger.error(
+        '프로필 로드 실패',
+        name: 'MypageScreen',
+        error: e,
+        stackTrace: st,
+      );
       if (mounted) {
         setState(() {
           _loadingProfile = false;

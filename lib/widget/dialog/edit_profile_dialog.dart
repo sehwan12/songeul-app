@@ -4,6 +4,7 @@ import 'package:aiwriting_collection/model/provider/language_provider.dart';
 import 'package:aiwriting_collection/model/provider/login_status.dart';
 import 'package:aiwriting_collection/model/common/type_enum.dart';
 import 'package:aiwriting_collection/model/content/user_profile.dart';
+import 'package:aiwriting_collection/utils/app_logger.dart';
 import 'package:flutter/material.dart';
 import 'package:aiwriting_collection/generated/app_localizations.dart';
 import 'package:provider/provider.dart';
@@ -85,8 +86,13 @@ class _EditProfileDialogState extends State<EditProfileDialog> {
       } else {
         languageProvider.changeLanguage(const Locale('ko'));
       }
-    } catch (e) {
-      print('Profile update failed: $e');
+    } catch (e, st) {
+      AppLogger.error(
+        '프로필 수정 실패',
+        name: 'EditProfileDialog',
+        error: e,
+        stackTrace: st,
+      );
       success = false;
     }
 
